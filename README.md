@@ -34,6 +34,21 @@ Note that the extension of the metainfo file need not be "torrent."  For example
 
 *Created by Kenneth G. Hartman -  [www.kennethghartman.com](www.kennethghartman.com)* 
 
+## Piece-size survey (2026 refresh)
+
+`survey/` refreshes the 2016 post [Are BitTorrent Pieces 250Kb Long?](https://kennethghartman.com/blog/are-bittorrent-pieces-250kb-long/), whose single source, legittorrents.info, no longer serves torrents. Both scripts need only the Python 3 standard library.
+
+- `survey/collect.py` downloads `.torrent` metainfo files from legitimate public sources: the Academic Torrents database (every listed item), FOSS Torrents' all-torrents batch, official project mirrors (Ubuntu, Debian, Fedora, Arch Linux, OpenStreetMap), and a random sample of Internet Archive items published since 2024. It fetches metainfo only: it never contacts a tracker, joins a swarm or downloads payload. It sends one request per second per host and resumes from `manifest.jsonl`.
+- `survey/analyze.py` parses v1, v2 and hybrid (BEP 52) torrents with a strict decoder, removes duplicates by infohash, and writes `statistics.csv`, `report.md` and a log-2 chart of piece size against torrent size.
+
+```
+cd survey
+python3 collect.py all --out data
+python3 analyze.py data --out results
+```
+
+The downloaded torrents are not committed. `survey/results/` holds the published CSV and report.
+
 ## Info-dictionary-only files
 
 A client that fetches a torrent's metadata from a peer (BEP 9) saves a file holding only the `info` dictionary, with no `announce`, `creation date` or `created by`. Torrential Downpour's session `Logs/*.torrent` files are of this kind. The parser accepts them, flags them in the report, and shows the optional `source` key of the info dictionary.
