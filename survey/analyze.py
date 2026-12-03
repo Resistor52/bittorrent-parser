@@ -99,10 +99,10 @@ def tool(created_by):
     s = created_by.strip()
     if not s:
         return "(absent)"
-    s = re.sub(r"https?://\S+", "", s).strip()
-    m = re.match(r"([A-Za-z][A-Za-z .+_-]*?)[\s/_-]*v?\d", s)
-    name = (m.group(1) if m else s).strip(" /-_")
-    return name or s
+    s = re.sub(r"\(?https?://[^\s)]*\)?", "", s).strip()
+    s = s.split("/")[0]  # "Transmission/4.0.6 (...)", "Enhanced-CTorrent/dnh3.3.2"
+    s = re.sub(r"\s+v?\d[\w.+-]*.*$", "", s)  # "qBittorrent v4.6.2", "mktorrent 1.1", "py3createtorrent v0.9.5"
+    return s.strip(" -_") or created_by.strip()
 
 
 def parse(path):
@@ -131,7 +131,7 @@ def parse(path):
     npieces = len(info[b"pieces"]) // 20 if has_v1 else math.ceil(total / pl) if total else 0
     cd = meta.get(b"creation date")
     cdate = ""
-    if isinstance(cd, int) and 0 < cd < 4102444800:
+    if isinstance(cd, int) and 978307200 <= cd < 4102444800:  # 2001-01-01 (BitTorrent's year) to 2100
         cdate = dt.datetime.fromtimestamp(cd, dt.timezone.utc).date().isoformat()
     created_by = text(meta.get(b"created by", b""))
     return {
@@ -153,10 +153,19 @@ def parse(path):
 
 def hsize(n):
     for unit, d in (("GiB", GIB), ("MiB", MIB), ("KiB", KIB)):
+        if n >= d and n % d == 0:
+            return "%d %s" % (n // d, unit)
+    if n & (n - 1) == 0 or n < KIB:
+        return "%d B" % n
+    for unit, d in (("GiB", GIB), ("MiB", MIB), ("KiB", KIB)):
         if n >= d:
-            v = n / d
-            return ("%d %s" % (v, unit)) if v == int(v) else ("%.1f %s" % (v, unit))
+            return "%.1f %s" % (n / d, unit)
     return "%d B" % n
+
+
+def hpiece(n):
+    """Piece lengths: exact power-of-two units, otherwise the exact byte count."""
+    return hsize(n) if n & (n - 1) == 0 else "{:,} bytes".format(n)
 
 
 BANDS = [(0, 512 * MIB, "< 512 MiB"), (512 * MIB, GIB, "512 MiB to 1 GiB"), (GIB, 4 * GIB, "1 to 4 GiB"),
@@ -189,14 +198,15 @@ def svg_scatter(rows, path, sources):
     y0, y1 = math.floor(min(ys)), math.ceil(max(ys))
     sx = lambda v: L + (v - x0) / max(x1 - x0, 1) * (W - L - R)
     sy = lambda v: H - B - (v - y0) / max(y1 - y0, 1) * (H - B - T)
-    palette = ["#2a6fdb", "#e07b00", "#1a9e55", "#c4314b", "#7a4fc9", "#8a6d00", "#0096a8", "#555555"]
+    palette = ["#2a6fdb", "#e07b00", "#1a9e55", "#c4314b", "#7a4fc9", "#8a6d00", "#0096a8", "#222222", "#e05fb0",
+               "#7fb800"]
     col = {s: palette[i % len(palette)] for i, s in enumerate(sources)}
     out = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" font-family="sans-serif" font-size="12">' % (W, H),
            '<rect width="100%" height="100%" fill="white"/>']
     for e in range(y0, y1 + 1):
         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#e5e5e5"/>' % (L, W - R, sy(e), sy(e)))
         out.append('<text x="%d" y="%.1f" text-anchor="end" dominant-baseline="middle">%s</text>' % (L - 6, sy(e), hsize(2 ** e)))
-    for e in range(x0, x1 + 1, 2):
+    for e in range(x0 + (-x0) % 5, x1 + 1, 5):  # one label every 5 powers of two keeps the axis legible
         out.append('<line y1="%d" y2="%d" x1="%.1f" x2="%.1f" stroke="#eeeeee"/>' % (T, H - B, sx(e), sx(e)))
         out.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (sx(e), H - B + 18, hsize(2 ** e)))
     out.append('<text x="%d" y="%d" text-anchor="middle">Torrent size (log 2)</text>' % ((L + W - R) // 2, H - 15))
@@ -300,8 +310,31 @@ def main():
     for pl in sizes:
         c = [sum(1 for r in rows if r["piece_length"] == pl and r["source"] == s) for s in sources]
         tot = sum(c)
-        prow.append([hsize(pl)] + c + [tot, pct(tot, n)])
+        prow.append([hpiece(pl)] + c + [tot, pct(tot, n)])
     md.append(table(["Piece length"] + sources + ["All", "Share"], prow))
+
+    md += ["", "## The 2016 claims measured again", ""]
+    small = [r for r in rows if r["total_size"] < GIB]
+    big = [r for r in rows if r["total_size"] > 10 * GIB]
+    s256 = sum(1 for r in small if r["piece_length"] == 256 * KIB)
+    big2 = sum(1 for r in big if r["piece_length"] >= 2 * MIB)
+    md.append(table(["Claim in 2016 (169 torrents, legittorrents.info)", "2016", "This sample"], [
+        ["Torrents under 1 GiB", "44%", "%d of %d (%s)" % (len(small), n, pct(len(small), n))],
+        ["Under 1 GiB with a 256 KiB piece", "71 of 76 (93%)", "%d of %d (%s)" % (s256, len(small), pct(s256, len(small)))],
+        ["Torrents over 10 GiB", "7%", "%d of %d (%s)" % (len(big), n, pct(len(big), n))],
+        ["Over 10 GiB with a piece of 2 MiB or more", "all", "%d of %d (%s)" % (big2, len(big), pct(big2, len(big)))],
+    ]))
+    md += ["", "## 256 KiB share by creation year", ""]
+    yrow = []
+    for lo, hi, label in [("2001", "2016", "2001 to 2015"), ("2016", "2020", "2016 to 2019"),
+                          ("2020", "2024", "2020 to 2023"), ("2024", "2100", "2024 to 2026"), ("", "", "Undated")]:
+        rs = [r for r in rows if (lo <= r["creation_date"][:4] < hi if lo else not r["creation_date"])]
+        if rs:
+            c = sum(1 for r in rs if r["piece_length"] == 256 * KIB)
+            yrow.append([label, len(rs), "%d (%s)" % (c, pct(c, len(rs))),
+                         hpiece(statistics.median_low(r["piece_length"] for r in rs)),
+                         hsize(statistics.median_low(r["total_size"] for r in rs))])
+    md.append(table(["Created", "Torrents", "At 256 KiB", "Median piece", "Median size"], yrow))
 
     md += ["", "## Piece length by torrent size (all sources)", ""]
     brow = []
@@ -311,9 +344,9 @@ def main():
             continue
         cnt = collections.Counter(r["piece_length"] for r in rs)
         mode, mc = cnt.most_common(1)[0]
-        brow.append([label, len(rs), pct(len(rs), n), hsize(statistics.median_low(r["piece_length"] for r in rs)),
-                     "%s (%s)" % (hsize(mode), pct(mc, len(rs))), pct(cnt.get(256 * KIB, 0), len(rs)),
-                     hsize(min(cnt)) + " to " + hsize(max(cnt))])
+        brow.append([label, len(rs), pct(len(rs), n), hpiece(statistics.median_low(r["piece_length"] for r in rs)),
+                     "%s (%s)" % (hpiece(mode), pct(mc, len(rs))), pct(cnt.get(256 * KIB, 0), len(rs)),
+                     hpiece(min(cnt)) + " to " + hpiece(max(cnt))])
     md.append(table(["Torrent size", "Torrents", "Share", "Median piece", "Most common piece", "At 256 KiB", "Range"], brow))
 
     md += ["", "## Piece length by source and torrent size (median piece length)", ""]
@@ -322,7 +355,7 @@ def main():
         line = [s]
         for lo, hi, label in BANDS:
             rs = [r["piece_length"] for r in rows if r["source"] == s and lo <= r["total_size"] < hi]
-            line.append("%s (n=%d)" % (hsize(statistics.median_low(rs)), len(rs)) if rs else "")
+            line.append("%s (n=%d)" % (hpiece(statistics.median_low(rs)), len(rs)) if rs else "")
         mrow.append(line)
     md.append(table(["Source"] + [b[2] for b in BANDS], mrow))
 
@@ -332,7 +365,7 @@ def main():
     for t, c in tcount.most_common(25):
         rs = [r for r in rows if r["tool"] == t]
         trow.append([t.replace("|", "/"), c, pct(c, n), ", ".join(sorted({r["source"] for r in rs})),
-                     hsize(statistics.median_low(r["piece_length"] for r in rs)),
+                     hpiece(statistics.median_low(r["piece_length"] for r in rs)),
                      int(statistics.median(r["num_pieces"] for r in rs))])
     md.append(table(["Tool", "Torrents", "Share", "Sources", "Median piece", "Median pieces"], trow))
 
@@ -341,8 +374,8 @@ def main():
     md.append(table(["Statistic", "Value"], [
         ["Median pieces per torrent", int(statistics.median(np_))],
         ["10th to 90th percentile", "%d to %d" % (np_[n // 10], np_[(9 * n) // 10])],
-        ["Most pieces", "%d (%s, piece %s)" % ((lambda r: (r["num_pieces"], hsize(r["total_size"]), hsize(r["piece_length"])))(max(rows, key=lambda r: r["num_pieces"])))],
-        ["Largest torrent", "%s (piece %s)" % ((lambda r: (hsize(r["total_size"]), hsize(r["piece_length"])))(max(rows, key=lambda r: r["total_size"])))],
+        ["Most pieces", "%d (%s, piece %s)" % ((lambda r: (r["num_pieces"], hsize(r["total_size"]), hpiece(r["piece_length"])))(max(rows, key=lambda r: r["num_pieces"])))],
+        ["Largest torrent", "%s (piece %s)" % ((lambda r: (hsize(r["total_size"]), hpiece(r["piece_length"])))(max(rows, key=lambda r: r["total_size"])))],
     ]))
 
     md += ["", "## Format details", ""]
