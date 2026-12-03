@@ -119,8 +119,9 @@ def parse(path):
     has_v2 = info.get(b"meta version") == 2 and b"file tree" in info
     version = "hybrid" if has_v1 and has_v2 else ("v2" if has_v2 else "v1")
     if has_v1 and b"files" in info:
-        lengths = [f[b"length"] for f in info[b"files"] if not text(f.get(b"attr", b"")).count("p")]
-        total = sum(f[b"length"] for f in info[b"files"])
+        # BEP 47 pad files (attr contains "p") are excluded so v1, v2 and hybrid copies of one content agree
+        lengths = [f[b"length"] for f in info[b"files"] if "p" not in text(f.get(b"attr", b""))]
+        total = sum(lengths)
         nfiles = len(lengths)
     elif has_v1:
         total, nfiles = info[b"length"], 1
@@ -248,13 +249,27 @@ def main():
             continue
         r.update(key=key, source=source, url=rec["url"] + ("#" + rec["member"] if rec.get("member") else ""))
         unique[key] = r
-    rows = sorted(unique.values(), key=lambda r: (r["source"], r["total_size"]))
+    # Second pass: one row per content. A publisher that issues the same content as v1, v2 and hybrid
+    # torrents (FOSS Torrents does) yields three infohashes; keep one, preferring hybrid, then v1.
+    pref = {"hybrid": 0, "v1": 1, "v2": 2}
+    content, variants = {}, collections.Counter()
+    for r in sorted(unique.values(), key=lambda r: pref[r["version"]]):
+        ck = (r["name"], r["total_size"])
+        variants[r["source"]] += 1
+        if ck in content:
+            dup[r["source"]] += 1
+            if content[ck]["piece_length"] != r["piece_length"]:
+                content[ck]["variant_piece_differs"] = 1
+            continue
+        r["variant_piece_differs"] = 0
+        content[ck] = r
+    rows = sorted(content.values(), key=lambda r: (r["source"], r["total_size"]))
     if not rows:
         sys.exit("no parsable torrents")
     sources = sorted({r["source"] for r in rows})
 
     cols = ["source", "infohash_v1", "infohash_v2", "version", "piece_length", "total_size", "num_pieces", "num_files",
-            "creation_date", "created_by", "tool", "private", "web_seeds", "name", "url"]
+            "creation_date", "created_by", "tool", "private", "web_seeds", "variant_piece_differs", "name", "url"]
     with (out / "statistics.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
@@ -265,7 +280,11 @@ def main():
     md = ["# BitTorrent piece-size survey", "",
           "Generated %s by analyze.py %s from %d unique torrents." % (dt.date.today().isoformat(), VERSION, n), ""]
 
-    md += ["## Sample", ""]
+    md += ["## Sample", "",
+           "Duplicates are counted in two passes: the same infohash, then the same content (name and size, pad files "
+           "excluded) published under another infohash, such as v1, v2 and hybrid copies of one release. "
+           "Each content counts once. Unique-infohash torrents before the content pass: %d." % sum(variants.values()),
+           ""]
     srows = []
     for s in sources:
         rs = [r for r in rows if r["source"] == s]

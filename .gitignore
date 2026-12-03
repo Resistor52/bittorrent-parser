@@ -1,3 +1,4 @@
 survey/data/
 survey/data_ia/
 survey/*.log
+survey/data_*/
